@@ -1,0 +1,22 @@
+Contributions of Each Member
+
+劉豐萱
+- Sequential baseline, correctness tests, and the score-validation gate
+- Strengthened the baseline: identified scoring aliasing and branch misprediction; the fixes made the sequential sweep 1.6x faster
+- No-vectorization control experiment that separates the contributions of SIMD and memory locality
+- Row-pipeline tiled kernel (per-row atomic counters with release/acquire synchronization)
+
+吳尚璇
+- Cell-level wavefront, thread-scaling experiments, and the SMT diagnosis study
+- Hardware-counter measurement and analysis with perf (cycles, L1/L2/L3 load misses)
+- Large-problem experiments (16384^2 to 65536^2)
+- Inter-sequence ceiling experiment (640 independent sequence pairs)
+
+江怜儀
+- Tiled wavefront, tile-size and matrix-shape studies, and the load-balance analysis
+- Linear-space cell wavefront and the two-row sequential version
+- OpenMP task-depend tiled kernel
+- Synchronization stress tests and negative controls (removing depend or the wait loop makes the tests fail)
+
+All members
+- Report and presentation writing

@@ -1,0 +1,359 @@
+% !TeX program = xelatex
+% Final report: compile from the project root with `make report`.
+\documentclass[sigconf,nonacm]{acmart}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK TC}
+\setCJKsansfont{Noto Sans CJK TC}
+\setCJKmonofont{Noto Sans Mono CJK TC}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{amsmath}
+\usepackage{microtype}
+\usepackage{url}
+
+\setcopyright{none}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\acmYear{2026}
+\acmConference[PP 2026]{Parallel Programming Final Project}{Fall 2026}{Taiwan}
+\acmBooktitle{Parallel Programming Final Project (Fall 2026)}
+
+\IfFileExists{report/generated/metrics.tex}{\input{report/generated/metrics.tex}}{}
+\newcommand{\GenTable}[1]{\IfFileExists{report/generated/#1}{\input{report/generated/#1}}{No generated data.}}
+\newcommand{\GenFigure}[1]{\IfFileExists{results/figures/#1}{\includegraphics[width=\columnwidth]{results/figures/#1}}{\fbox{Run make benchmark-full}}}
+
+\title{基於 Wavefront 與 Tiling 的 Smith--Waterman 平行化與效能分析}
+\subtitle{Parallelization and Performance Analysis of Smith--Waterman Using Wavefront Scheduling and Tiling}
+\author{劉豐萱 314551099 \\ 資科工所碩二}
+\affiliation{\institution{國立陽明交通大學}\city{Hsinchu}\country{Taiwan}}
+\author{吳尚璇 314553016 \\ 多工所碩二}
+\affiliation{\institution{國立陽明交通大學}\city{Hsinchu}\country{Taiwan}}
+\author{江怜儀 314554032 \\ 數據所碩二}
+\affiliation{\institution{國立陽明交通大學}\city{Hsinchu}\country{Taiwan}}
+\renewcommand{\shortauthors}{劉豐萱、吳尚璇、江怜儀}
+
+% acmart uses \flushbottom, which stretches the glue above the first
+% section heading to make column bottoms line up, leaving a large gap after
+% the abstract.  Ragged bottoms keep natural spacing instead.
+\raggedbottom
+% Mixed CJK/Latin lines sometimes have no good break; allow slightly looser
+% spacing instead of letting a line run into the margin.
+\setlength{\emergencystretch}{1em}
+
+\begin{document}
+
+\begin{abstract}
+本研究以 OpenMP 平行化 Smith--Waterman。 Hardware counters 顯示 row-major 的 cell-level wavefront 幾乎每個 cell 都 cache miss，在 $8192^2$ 不及 sequential；改存三條連續 anti-diagonal 後可用 SIMD，1 thread 即達 \LinSqOneSpeedup$\times$，$65536^2$ 達 \LinBigBestSpeedup$\times$。Tiled 版以 point-to-point pipeline 取代 barrier，speedup 由 \BarrierBestSpeedup$\times$ 升至 \PipeBestSpeedup$\times$，接近無相依上限。此外，佔滿所有 logical CPU 時若有背景程式，barrier 版本會崩潰。
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+序列比對是生物資訊的基本工具，用來在 DNA 或蛋白質中找出具有生物意義的相似片段，例如保留下來的功能區域或同源基因。Smith--Waterman 以動態規劃求得兩條序列的最佳局部比對分數 \cite{smith1981}，結果保證最佳，但計算量與兩序列長度乘積成正比，兩條 8k 的序列就有六千七百萬個 cells，序列越長成本越高，因此值得平行化。目前最快的實作多半結合兩種平行層次：以 SIMD lanes 處理同一 query 的多個 cells（如 Farrar 的 striped layout \cite{farrar2007}），或在 GPU 上以 warp 層級的 tiling 與資料庫切分同時處理大量序列對（如 CUDASW++4.0 \cite{schmidt2024}）；Xia 等人的綜述把這些方法分為 inter-sequence 與 intra-sequence 兩類 \cite{xia2022}。當只有單一長序列對時，inter-sequence 平行無法使用，必須在單一 DP matrix 內部處理資料相依：每個 cell 依賴左、上與左上方，直接把 row loop 標為 parallel 會產生 data race。
+
+Anti-diagonal wavefront 是 intra-sequence 平行的基本解法，但它把一個 $O(mn)$ 的問題切成 $m+n-1$ 個需要同步的階段，且階段寬度不一，因此同步成本、可用工作量與記憶體存取順序都會影響實際效能。本研究不呼叫具平行化功能的序列比對函式庫，自行以 C++17 + OpenMP 實作並比較 wavefront kernels，回答：(RQ1) cell-level wavefront 的 speedup 如何隨序列長度與 thread 數變化；(RQ2) tile size 如何在同步次數與可用工作量之間取捨；(RQ3) 相同 cell 數下，正方形與狹長矩陣的平行效能差異。
+
+本文貢獻為：(1) 經 known-answer 與 cross-check 驗證的 sequential、cell-level、tiled 三個 kernels，以及一個排除編譯器假象的強 baseline；(2) 以 hardware counters 證明 cell-level 版本的瓶頸是記憶體存取順序；(3) 只保留三條連續 anti-diagonals 的線性空間 wavefront，並以關閉向量化的對照組拆開 locality 與 SIMD 的貢獻；(4) 以 OpenMP task \texttt{depend} 與自行實作的 row pipeline 取代全域 barrier，比較兩種 point-to-point 同步；(5) 以大量獨立序列對建立的 thread-scaling 上限；(6) 依 OpenMP static schedule 計算的 load-balance 上界 $U_p$；(7) 對 20-thread 效能崩潰的定位實驗。
+
+\section{Problem and Proposed Solution}
+給定 $X=x_1\ldots x_m$ 與 $Y=y_1\ldots y_n$（字母 $\{A,C,G,T\}$），建立 $(m+1)\times(n+1)$ 的 $H$，令 $H_{i,0}=H_{0,j}=0$：
+\begin{equation}
+H_{i,j}=\max\!\begin{cases}
+0,\\
+H_{i-1,j-1}+s(x_i,y_j),\\
+H_{i-1,j}-d,\\
+H_{i,j-1}-d.
+\end{cases}
+\label{eq:recurrence}
+\end{equation}
+固定 match $+2$、mismatch $-1$、linear gap $d=2$，輸出 $\max H_{i,j}$。範圍只含 optimal score，不含 traceback、affine gap 或 protein substitution matrix。
+
+\textbf{解決方案概觀。} 我們的方案分三步。第一，實作 sequential baseline 與 proposal 中的兩個 wavefront 版本（cell-level 與 tiled），以 load-balance 上界 $U_p$ 與 hardware counters 找出它們的瓶頸。第二，針對兩個瓶頸各提出修正：以只保留三條連續 anti-diagonals 的線性空間版本修正記憶體存取順序並讓編譯器向量化；以 OpenMP task \texttt{depend} 或自行實作的 row pipeline，用 point-to-point 同步取代 tiled 版本的全域 barrier。第三，以大量獨立序列對建立沒有相依時的 thread 擴展上限，衡量剩餘的差距。各版本的設計與理由見第~3 節。
+
+圖~\ref{fig:architecture} 為資料流。固定 seed 的 generator 產生相同 DNA pair；所有 kernels 共用同一個 cell update 函式，記憶體在計時前配置。Sequential score 是 correctness reference：分析程式在產生任何圖表之前，逐筆確認每個 parallel score 與相同輸入的 sequential score 相等，否則整批資料被拒絕。
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  every node/.style={font=\scriptsize,align=center},
+  block/.style={draw,rounded corners=1.5pt,minimum width=.94\columnwidth,minimum height=5.5mm},
+  core/.style={draw,rounded corners=1.5pt,text width=.27\columnwidth,minimum height=10mm},
+  arrow/.style={-Stealth,thin}
+]
+% Explicit x positions keep the three kernel boxes apart.
+\node[block] (input) at (0,0) {Fixed seed, lengths, similarity, scoring $\rightarrow$ DNA pair(s)};
+\node[core] (seq)  at (-.32\columnwidth,-1.35) {Sequential\\(full / linear)};
+\node[core] (cell) at (0,-1.35) {Cell wavefront\\(full / linear)};
+\node[core] (tile) at (.32\columnwidth,-1.35) {Tiled wavefront\\(barrier / tasks / pipeline)};
+\node[block] (check) at (0,-2.75) {Kernel timing + perf counters + score gate};
+\node[block] (analysis) at (0,-3.6) {Median / MAD / speedup / efficiency / GCUPS / $U_p$};
+\foreach \k in {seq,cell,tile} {
+  \draw[arrow] (input.south -| \k) -- (\k.north);
+  \draw[arrow] (\k.south) -- (check.north -| \k);
+}
+\draw[arrow] (check) -- (analysis);
+\end{tikzpicture}
+\caption{系統架構。Full 為完整 $(m+1)(n+1)$ 矩陣，linear 為 $O(m+n)$ 空間版本。資料生成、記憶體配置與 reference computation 均不納入 kernel timing。}
+\Description{Fixed inputs feed five kernels. Their scores are checked and timings are analyzed.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Parallelization Design}
+\subsection{Sequential Baseline}
+Baseline 逐 row 計算完整矩陣（時間與空間皆 $O(mn)$），row-major 順序讓每個 row 連續存取。另一個只保留兩個 rows 的線性空間版本用來確認「省記憶體」本身不會改變速度；兩者在 \LargestProblem{} 分別為 \SeqLargestMs{} 與 \SeqLinLargestMs{} ms。
+
+\textbf{強化 baseline。} 初版程式的 sequential 被兩個與平行化無關的編譯問題拖慢：(a) 寫入 \texttt{int} matrix 時，編譯器無法排除它會改到 scoring 的 \texttt{int} 欄位，每個 cell 都重新載入分數；(b) match/mismatch 的選擇被編成分支，隨機 DNA 上約四分之一的 cells 會預測失敗。我們改為在每個 kernel 內使用 scoring 的區域複本，並以算術式取代分支。所有 kernels 共用修正後的 cell update，sequential 因此快了約 1.6 倍；前一版報告的 speedup 等比例高估，本文所有數據都使用修正後的程式。
+
+\subsection{Cell-Level Wavefront}
+滿足 $i+j=k$ 的 cells 互不相依。實作只建立一次長存活的 \texttt{omp parallel} region，因為 $8192^2$ 有 16383 條 diagonals，每條都重建 thread team 的成本太高。每條 anti-diagonal 以 \texttt{omp for schedule(static)} 分配：同一條 diagonal 上每個 cell 的工作量相同，static 已能平均分配（第~\ref{sec:bound} 節的 $U_p$ 接近 100\%），不需要 dynamic 的排程成本。Loop 結尾的 implicit barrier 保證第 $k$ 條完成後才開始 $k+1$。最大分數採 \texttt{reduction(max:}\allowbreak\texttt{best)}，避免每個 cell 更新共享變數。此設計有 $m+n-1$ 個 barriers；此外，同一 diagonal 上相鄰的 $(i,j)$ 與 $(i{+}1,j{-}1)$ 在 row-major 記憶體中相距約一整個 row（$4n$ bytes），每個 cell 都落在不同 cache line。
+
+\subsection{Tiled Wavefront}
+矩陣切成 $B\times B$ tiles。Tile $(p,q)$ 依賴上、左、左上 tiles，相同 $p+q$ 的 tiles 可平行；每個 tile 由單一 thread 以 row-major 順序完成，tile 內不需同步。邊界 tiles 使用實際剩餘大小。若 $M=\lceil m/B\rceil$、$N=\lceil n/B\rceil$，barrier 數降為 $M+N-1$，tile 內恢復連續存取；代價是一個階段最多只有 $\min(M,N)$ 個 tiles。
+
+\subsection{Linear-Space Cell Wavefront}
+\label{sec:linear}
+Score-only 的計算只需要前兩條 diagonals。此版本以 row index $i$ 為索引保存三條 anti-diagonals（循環使用，各 $m+1$ 個 \texttt{int}）：$H_{i-1,j-1}$ 在 $k-2$ 條的 $i-1$、$H_{i-1,j}$ 與 $H_{i,j-1}$ 在 $k-1$ 條的 $i-1$ 與 $i$。同一 diagonal 的 cells 因此在記憶體中連續，$8192^2$ 的 working set 只有約 96 KiB，可放進每核 1 MiB 的 L2。邊界值 $H_{0,j}$ 存於從不寫入的索引 0；$H_{k-1,0}$ 所在的索引大於同一 buffer 先前任何 diagonal 寫過的位置，因此恆為 0，不需每條 diagonal 重設。平行結構與原版相同（每條 diagonal 一個 \texttt{omp for} 與一次 barrier），差別只在儲存方式。連續、無 loop-carried 相依的 inner loop 讓 GCC 自動以 AVX2 向量化（\texttt{-fopt-info-vec} 確認）；為了區分 locality 與 SIMD 的貢獻，我們另以 \texttt{-fno-tree-vectorize} 編譯同一份程式作為對照。
+
+\subsection{Point-to-Point Synchronization}
+\label{sec:p2p}
+Tiled 版本的全域 barrier 要求整條 tile diagonal 完成後才能繼續，但 tile $(p,q)$ 其實只需要上方 $(p{-}1,q)$ 與左方 $(p,q{-}1)$ 完成（左上方由前兩者遞移保證）。我們實作兩種只等待真正相依者的版本，三個 tiled kernels 共用同一個 tile 計算函式，差別只在同步方式。
+
+\textbf{Task depend。} 一個 thread 以 row-major 順序把每個 tile 建立為 OpenMP task，以 \texttt{depend(in:} 上方、左方 \texttt{)} 與 \texttt{depend(out:} 自己 \texttt{)} 描述相依，由 runtime 在相依滿足時排程。第 0 列與第 0 欄的 tiles 指向一圈永不寫入的邊界 token。最大分數寫入每個 thread 專屬、對齊 cache line 的欄位，最後合併。
+
+\textbf{Row pipeline。} Tile rows 以 round-robin 分給 threads，每個 thread 由左到右完成自己的 tile row。每個 tile row 有一個 atomic 進度計數器，各自對齊到獨立的 cache line，避免相鄰 rows 的計數器互相 false sharing：完成 tile $(r,c)$ 後以 release store 寫入 $c{+}1$；開始 tile $(r,c)$ 前以 acquire load 等待第 $r{-}1$ 列的計數器超過 $c$。Release/acquire 配對保證上方 tile 的寫入在讀取前可見；左方 tile 由同一 thread 剛完成，左上方由計數器單調遞增保證。每個 thread 依遞增順序處理 rows，且第 0 列不需等待，因此等待鏈必然終止，不會 deadlock。
+
+為確認測試真的能檢出同步錯誤，我們做了反向對照：拿掉 \texttt{depend} 子句或拿掉 pipeline 的等待迴圈後，correctness tests 都立即失敗；正式版本則全部通過。
+
+\subsection{Inter-Sequence Ceiling}
+為了得知「沒有相依時」這台 CPU 的 thread 擴展上限，我們另以 \BatchPairs{} 對獨立的 $\BatchLength^2$ 序列（cell 總數為 $8192^2$ 的 10 倍）測試 inter-sequence 平行：\texttt{omp for schedule(dynamic,1)} 一次分配一對，每對以純量兩列 sweep 或單 thread 的 SIMD diagonal kernel 計算，每個 thread 使用預先配置的私有 workspace。
+
+\subsection{Load-Balance Bound}
+\label{sec:bound}
+依 OpenMP static schedule 的實際切法計算每個階段最忙 thread 的工作量：寬度為 $w$ 的階段中，前 $w \bmod p$ 個 threads 各拿 $\lceil w/p\rceil$ 個單位，其餘拿 $\lfloor w/p\rfloor$；tile 的成本以 cell 數計。令 $c_k$ 為第 $k$ 階段最忙 thread 的 cell 數，
+\begin{equation}
+U_p=\frac{mn}{p\sum_k c_k},\qquad S_p\le p\,U_p .
+\end{equation}
+$U_p$ 是同步與記憶體成本皆為零時，排程本身允許的最高 efficiency；量測值與 $p\,U_p$ 的差距來自 barrier、記憶體與 runtime。
+
+\section{Experimental Methodology}
+平台為 Intel Core i9-10900X（10 cores / 20 hardware threads、每核 1 MiB L2、19.3 MiB L3）、62 GiB RAM、Ubuntu 20.04、GNU g++ 9.4（\texttt{-O3 -march=native -fopenmp}）。依 proposal 使用 \texttt{OMP\_PLACES=\OmpPlaces}、\texttt{OMP\_PROC\_BIND=\OmpProcBind} 與 libgomp 預設 wait policy。機器上常駐的遠端桌面服務會持續佔用約一個 logical CPU；正式量測時停止該服務，並在 \texttt{results/environment.txt} 記錄量測前後的負載。服務未停止時以相同設定完成的量測保留在 \texttt{results/archive/}，只用於第~\ref{sec:smt} 節。
+
+Square 長度為 256 至 8192（倍增）；threads 為 proposal 的 1、2、4、8、10、16、20，另加 19。線性空間版本另測 16384、32768、65536（完整矩陣需 1--16 GiB，未執行）。Tile study 使用 $4096^2$、$B\in\{16,\ldots,512\}$；proposal 原定 16--128，但 128 仍是最快值，因此延伸到 512。Scaling 與 tile study 都同時量測 barrier、task depend、pipeline 三種 tiled 版本。Shape study 比較 cell 數相同的 $4096\times4096$、$2048\times8192$、$1024\times16384$，固定 10 threads。輸入固定 seed 42、similarity 0.25（相當於均勻隨機 DNA）。
+
+每個設定為獨立 process，warm up 一次後計時五次，報告 median 與 MAD；共 \ConfigCount{} 個設定、\RawRows{} 筆 raw timings。計時只含完整 DP 計算與 maximum reduction（含 parallel region 的建立）。$T_{seq}$ 為同一輸入的完整矩陣 sequential median；只有線性空間版本的大尺寸則使用線性空間 sequential。
+\begin{equation}
+S_p=\frac{T_{seq}}{T_p},\quad
+E_p=\frac{S_p}{p},\quad
+\mathrm{GCUPS}=\frac{mn}{10^9T_p}.
+\end{equation}
+Hardware counters 以 \texttt{perf stat} 量測 cycles、instructions 與 retired loads 的 L1/L2/L3 miss（\texttt{mem\_load\_retired.*}）。為排除輸入生成與首次觸碰記憶體的成本，每個設定分別執行 1 次與 6 次 kernel，取差值除以 5 再除以 $mn$，得到每個 cell 的平均值；多 thread 時為所有 threads 的總和。
+
+Correctness tests 包含人工可驗算案例（空序列、match 與 mismatch、需要與不該使用 gap 的比對、穿越 mismatch 延伸），長度至 1000 的完全相同序列（答案為 $2n$），1\%--20\% 突變的高相似度序列，以及多組非方形 random inputs、scoring schemes、threads 與 tile sizes。線性空間版本另在同一 workspace 上連續執行兩次，確認重複使用的 buffers 不會殘留舊值。
+
+\section{Experimental Results}
+\subsection{RQ1: Thread and Size Scaling}
+\label{sec:rq1}
+表~\ref{tab:scaling} 與圖~\ref{fig:scaling} 為最大 square problem 的結果。原版 cell-level 最高只有 \BestCellSpeedup$\times$（\BestCellThreads{} threads），從未贏過 sequential；1 thread 時只有 $S_1=$\CellOneSpeedup，但 $U_{10}=$\CellTenBound，排程幾乎完美。Tiled 在 1 thread 時慢於 baseline（$S_1=$\TiledOneSpeedup），相對於自身 1-thread 版本，8 threads 約快 6.9 倍；最佳為 \BestThreads{} threads 的 \BestSpeedup$\times$（\BestGCUPS{} GCUPS），超過 10 threads 的 SMT 增益只有數個百分點。
+
+\begin{table}[t]
+\caption{\LargestProblem{} strong scaling（五次 median；MAD 為離散程度；$U_p$ 為第~\ref{sec:bound} 節的排程上界）。Seq.-lin 與 Cell-lin 為線性空間版本。}
+\label{tab:scaling}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\GenTable{scaling_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\GenFigure{speedup_scaling.pdf}
+\caption{(a) \LargestProblem{} 的 speedup（log scale），點線為 $p\,U_p$；灰色直線為 10 個 physical cores。(b) 各問題大小在 1 與 10 threads 的 speedup。}
+\Description{Speedup against thread count and against problem size.}
+\label{fig:scaling}
+\end{figure}
+
+表~\ref{tab:size} 顯示問題大小的影響。$1024^2$ 以下每次 kernel 不到 1 ms，平行版本的 speedup 偏低且起伏；tiled 在 $2048^2$--$4096^2$ 最高，$8192^2$ 的完整矩陣約 256 MiB、遠大於 L3，speedup 又下降。線性空間版本的 1-thread speedup 則整體隨大小上升，因為每條 diagonal 越長、向量化的 inner loop 越有效率。
+
+\begin{table}[t]
+\caption{各問題大小的 sequential GCUPS 與 speedup（欄名為 kernel 與 threads；Lin 為線性空間 cell wavefront）。}
+\label{tab:size}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\GenTable{size_table.tex}
+\end{table}
+
+\subsection{Diagnosis with Hardware Counters}
+表~\ref{tab:perf} 直接驗證了記憶體存取順序的解釋。原版 cell-level 在 1 thread 時每個 cell 平均有 \PerfCellLOne{} 次 L1 miss、\PerfCellLTwo{} 次 L2 miss、\PerfCellLThree{} 次 L3 miss，花費 \PerfCellCycles{} cycles；sequential 的 miss 幾乎為零，只需 \PerfSeqCycles{} cycles。兩者的 instructions 只差約四分之一，所以落差幾乎全部來自等待記憶體。Tiled 的 miss 少了 30 倍，但每個 cell 仍需 \PerfTiledCycles{} cycles，代表它 1-thread 時的落後來自核心內部（短 inner loop、tile 邊界處理），而非 cache。線性空間版本的 miss 幾乎為零，每個 cell 只需 \PerfLinCycles{} cycles 與約 2 道指令：這是向量化的結果，一道 AVX2 指令同時處理 8 個 cells。
+
+\begin{table}[t]
+\caption{\LargestProblem{} 每個 cell 的平均 hardware counters（多 thread 時為所有 threads 總和，包含 barrier 等待）。}
+\label{tab:perf}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\GenTable{perf_table.tex}
+\end{table}
+
+\subsection{Linear-Space Wavefront}
+在 \LargestProblem{}，線性空間 cell wavefront 只用 1 thread 就達到 \LinSqOneGCUPS{} GCUPS（\LinSqOneSpeedup$\times$），但加入 threads 幾乎沒有幫助：最佳為 \LinSqBestThreads{} threads 的 \LinSqBestSpeedup$\times$，只比 1 thread 快 \LinSqThreadGain{} 倍，超過 4 threads 後又逐漸變慢。原因是向量化後一條 8192-cell 的 diagonal 只需約 1 µs，與一次 barrier 的成本相當，同步成為主要成本。表~\ref{tab:large} 與圖~\ref{fig:linear} 顯示，只要 diagonal 夠長，thread 平行就重新有效：$65536^2$ 時 \LinBigBestThreads{} threads 比 1 thread 快 \LinBigThreadGain{} 倍，達到 \LinBigBestGCUPS{} GCUPS，相對 sequential 為 \LinBigBestSpeedup$\times$。
+
+\begin{table}[t]
+\caption{線性空間 cell wavefront 在大尺寸下的表現。Best $p$ 為最快的 thread 數；$T_1/T_p$ 為相對自身 1-thread 版本的加速；$S_p$ 為相對 sequential 的 speedup。}
+\label{tab:large}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\GenTable{large_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\GenFigure{linear_scaling.pdf}
+\caption{線性空間 cell wavefront 的 GCUPS 對 thread 數。Diagonal 越長，越能攤平每條 diagonal 一次的 barrier。}
+\Description{Throughput of the linear-space wavefront against thread count for each size.}
+\label{fig:linear}
+\end{figure}
+
+表~\ref{tab:novec} 拆開 locality 與 SIMD 的貢獻。關閉向量化後，線性空間版本在 1 thread 為 \NovecSqOneGCUPS{} GCUPS：只修正存取順序，就讓原版 cell-level 的 \CellOneGCUPSEightOneNineTwo{} GCUPS 回到與 sequential 相當的水準，但沒有超越它；1-thread 的增益幾乎全來自 SIMD。另一方面，沒有 SIMD 時每條 diagonal 的工作較重，barrier 比例較低，$65536^2$ 用 10 threads 可快 \NovecBigThreadGain{} 倍，高於有 SIMD 時的 \LinBigThreadGain{} 倍。SIMD 讓單一核心變快，同時也讓同步成本的比例變高，兩者必須一起考量。
+
+\begin{table}[t]
+\caption{同一份程式開啟與關閉自動向量化（\texttt{-fno-tree-vectorize}）的 median。Ratio 為無 SIMD 時間 / 有 SIMD 時間。}
+\label{tab:novec}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\GenTable{novec_table.tex}
+\end{table}
+
+\subsection{RQ2: Tile Size}
+表~\ref{tab:tile} 與圖~\ref{fig:tile} 固定 $4096^2$ 比較 tile size。$B$ 增大時 stage 數從 511 降到 15，1-thread speedup $S_1$ 也隨 tile 內連續存取變長而上升；但 $B=512$ 時每個階段最多只有 8 個 tiles，少於 10 threads，$U_{10}$ 降到約四成。10 threads 的最佳值為 $B=\BestTile$（\BestTileSpeedup$\times$），兩端的 $B=16$ 與 $B=512$ 分別為 \TileSmallSpeedup$\times$ 與 \TileBigSpeedup$\times$。這證實 proposal 預期的雙向取捨；$U_p$ 能事先指出 tile 過大的區域。最佳 $B$ 也隨 thread 數改變：1 thread 時 tile 越大越快，2--4 threads 時最佳約為 256，8 threads 以上都是 128。
+
+\begin{table}[t]
+\caption{Tile-size sensitivity（$4096^2$，\TileThreads{} threads）。Max tiles 為單一階段最多 tiles 數，$S_1$ 為同 tile size 的 1-thread speedup。}
+\label{tab:tile}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\GenTable{tile_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\GenFigure{tile_sensitivity.pdf}
+\caption{不同 thread 數下 tile size 對 speedup 的影響。}
+\Description{Tiled wavefront speedup against tile size for several thread counts.}
+\label{fig:tile}
+\end{figure}
+
+\subsection{Removing the Barrier}
+表~\ref{tab:sync} 與圖~\ref{fig:sync} 比較三種 tiled 同步方式。Row pipeline 在 \LargestProblem{} 由 barrier 版的 \BarrierBestSpeedup$\times$ 提升到 \PipeBestSpeedup$\times$（\PipeBestThreads{} threads，\PipeBestGCUPS{} GCUPS）。增益有兩個來源。第一是走訪順序：即使只有 1 thread、完全沒有同步，pipeline 也是 barrier 版的兩倍快（$S_1=$\PipeOneSpeedup{} vs.\ \BarrierOneSpeedup）。表~\ref{tab:perf} 顯示它每個 cell 的 L2 miss 從 \PerfTiledLTwo{} 降到 \PerfPipeLTwo，cycles 從 \PerfTiledCycles{} 降到 \PerfPipeCycles{}：一條 tile row 由左到右計算時，左鄰 tile 的資料仍在 cache 中，barrier 版的斜向順序則每次都換到不同的 tile row。第二是同步：10 threads 相對自身 1-thread 版本，pipeline 快 \PipeSelfGain{} 倍，barrier 版只快 \BarrierSelfGain{} 倍，因為 pipeline 讓相鄰 tile rows 重疊執行，不必等整條 diagonal 中最慢的 tile。Pipeline 也最不受 tile size 影響（$4096^2$、10 threads 時 $B=16$ 為 \PipeTileSixteenSpeedup$\times$，$B=128$ 為 \PipeTileOneTwoEightSpeedup$\times$）。
+
+Task depend 的結果則取決於 task 數量。$B=32$ 時 \LargestProblem{} 有 65536 個 tasks，由單一 thread 建立、runtime 逐一追蹤相依，成本超過省下的同步，10 threads 只有 \TasksTenSpeedup$\times$，比 barrier 版更慢；$4096^2$ 的 $B=16$ 更只有 \TasksTileSixteenSpeedup$\times$。$B=128$ 時 tasks 只剩 1024 個，就與 barrier 版相當或更好（10 threads：\TasksTileOneTwoEightSpeedup$\times$ vs.\ \BarrierTileOneTwoEightSpeedup$\times$）。換言之，task 語法最簡潔，但每個 task 必須有足夠的工作量攤平 runtime 成本；手寫 pipeline 的同步成本只有一次 atomic load/store，對細粒度 tiles 最有效。
+
+\begin{table}[t]
+\caption{三種 tiled 同步方式相對 sequential 的 speedup（下標為 threads）。}
+\label{tab:sync}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\GenTable{sync_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\GenFigure{sync_scaling.pdf}
+\caption{(a) \LargestProblem{}、$B=32$ 的 speedup 對 thread 數。(b) $4096^2$、10 threads 的 speedup 對 tile size。}
+\Description{Speedup of barrier, task-depend and pipeline tiled kernels against threads and tile size.}
+\label{fig:sync}
+\end{figure}
+
+\subsection{Inter-Sequence Ceiling}
+表~\ref{tab:batch} 為 \BatchPairs{} 對獨立序列的結果。沒有相依、工作量均等（$U_p\approx100\%$）時，純量版本在 10 threads 快 \BatchScalarTenGain{} 倍，接近線性；20 threads 時 SMT 再提高到 \BatchScalarBestGain{} 倍。SIMD 版本在 10 threads 快 \BatchSimdTenGain{} 倍，達到 \BatchSimdBestGCUPS{} GCUPS，但 SMT 幾乎沒有額外幫助，可能是因為向量單元已被一個 hardware thread 用滿，同核心的兩個 hardware threads 只能輪流使用。與這個上限對照：pipeline 在 10 threads 相對自身 1 thread 快 \PipeSelfGain{} 倍，已接近無相依時的 \BatchScalarTenGain{} 倍，代表它幾乎消除了同步成本，與 sequential 的剩餘差距來自單 thread 效率（$S_1=$\PipeOneSpeedup）；線性空間版本在 $65536^2$ 只有 \LinBigThreadGain{} 倍，同步仍是它的主要限制。
+
+\begin{table}[t]
+\caption{Inter-sequence 上限：\BatchPairs{} 對 $\BatchLength^2$ 獨立序列。$T_1/T_p$ 為相對同一 kernel 1 thread 的加速。}
+\label{tab:batch}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\GenTable{batch_table.tex}
+\end{table}
+
+\subsection{RQ3: Matrix Shape}
+三個 shapes 的 $mn$ 相同，但最大 diagonal 寬度受短邊限制（表~\ref{tab:shape}、圖~\ref{fig:shape}）。兩個 cell-level 版本在 $1024\times16384$ 都最慢：stage 數是正方形的兩倍多，而每條 diagonal 最多只有 1024 個 cells，線性空間版本向量化後每條 diagonal 的工作更少，受害最深。Tiled（$B=32$）的結果則與 $U_{10}$ 的預測相反：狹長矩陣只有 32 個 tile rows，$U_{10}$ 從 0.93 降到 0.80，實測卻是三者中最快。$U_p$ 只描述工作分配、不描述 locality；我們的推測是，大多數階段寬度固定為 32 時，static schedule 每個階段都把同一批 tile rows 交給同一個 thread，該 thread 下一個 tile 的左鄰居仍在自己的私有 cache 中。這個推測與數據一致，但尚未以 per-thread hardware counters 驗證。
+
+\begin{table}[t]
+\caption{相同 cell 數的 shape comparison（10 threads，tiled 為 $B=32$）。}
+\label{tab:shape}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\GenTable{shape_table.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\GenFigure{shape_sensitivity.pdf}
+\caption{固定 cell 數下的矩陣形狀敏感度；黑色短線為 $p\,U_p$。}
+\Description{Parallel speedup for square and rectangular matrices with equal cell counts.}
+\label{fig:shape}
+\end{figure}
+
+\subsection{Challenge: the 20-Thread Collapse}
+\label{sec:smt}
+第一次完整量測時，20 threads 的結果極差：cell-level $4096^2$ 由 19 threads 的 \BusyCellNineteenMs{} ms 變成 \BusyCellTwentyMs{} ms，tiled $8192^2$ 由 \BusyTiledNineteenMs{} ms 變成 \BusyTiledTwentyMs{} ms。我們先懷疑 SMT 或 \texttt{OMP\_PLACES} 設為 \texttt{cores} 讓兩個 workers 共用一個 core place，但 16 與 19 threads 同樣使用 SMT 與共用 place，卻完全正常；改用 \texttt{threads/spread} 也無法消除崩潰。真正的分界是「20 個 workers 綁滿 20 個 logical CPUs」：機器上常駐的遠端桌面服務持續佔用約一個 CPU，至少一個 worker 必須與它分時，其餘 19 個都在 barrier 等它。
+
+停止該服務後以相同設定重跑，表~\ref{tab:smt} 上半部（Idle）顯示崩潰完全消失：cell-level 在 19/20 threads 為 \IdleCellNineteenMs{}/\IdleCellTwentyMs{} ms，tiled 為 \IdleTiledNineteenMs{}/\IdleTiledTwentyMs{} ms。CPU 被佔用時，\texttt{ACTIVE} 讓等待者持續 spin、不讓出 CPU，崩潰更嚴重；\texttt{PASSIVE} 讓等待者立刻讓出 CPU，崩潰消失，但每個 barrier 都要經過 sleep/wakeup，barrier 多的 cell-level 在所有 thread 數都慢了一個數量級。細粒度同步的程式只有在機器閒置時才適合把 thread 數設為 logical CPU 總數。
+
+\begin{table}[t]
+\caption{SMT 與背景負載診斷：16/19/20 threads 的 median（ms）。Idle 為正式量測；Busy CPU 為背景服務未停止時以相同設定完成的量測（\texttt{results/archive/}）。Busy CPU 的量測在 baseline 強化之前完成，只用於本節的相對比較。}
+\label{tab:smt}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\GenTable{smt_table.tex}
+\end{table}
+
+\section{Threats to Validity}
+\textbf{Internal.} 我們固定 affinity、warm up、保留每次 raw timing、報告 median 與 MAD；正式量測時停止常駐的背景服務，並在環境快照中記錄量測前後負載。\textbf{Correctness.} 所有 kernels 共用 cell update 函式，可能共同包含 recurrence bug；人工驗算與完全相同序列（答案已知為 $2n$）的測例用來降低此風險。\textbf{Explanation.} 記憶體瓶頸已由 hardware counters 驗證；shape study 中 tiled 的 locality 推測尚未驗證。\textbf{Compiler.} 線性空間版本的效能依賴 GCC 自動向量化，換用其他編譯器或旗標可能不同；關閉向量化的對照組量化了這個依賴。\textbf{External.} 結果只涵蓋單一 socket x86 CPU、GNU OpenMP、linear-gap DNA；不外推到 GPU、NUMA 或 protein database search。
+
+\section{Related Work}
+Smith 與 Waterman 提出本研究使用的 local-alignment recurrence \cite{smith1981}。Farrar 的 striped 方法沿 query 方向把 cells 重排到 SIMD lanes，並以 lazy-F loop 事後修正 gap 相依 \cite{farrar2007}；本研究的線性空間版本則沿 anti-diagonal 向量化，同一條 diagonal 的 cells 本來就互不相依，不需修正步驟，代價是 diagonal 長度隨位置變化、且每條 diagonal 都要同步。兩者都說明：資料布局決定 SIMD 是否可行。Xia 等人整理 inter- 與 intra-sequence 的 CPU/GPU 平行方法，並指出 tiled anti-diagonal 是 intra-sequence 的常見設計 \cite{xia2022}；本研究是其中 intra-sequence 一支在多核心 CPU 上的受控測量，並補上以 static schedule 計算的 load-balance 上界。CUDASW++4.0 以 GPU warp 間通訊、tiling 與資料庫切分加速蛋白質資料庫搜尋 \cite{schmidt2024}；它面對大量序列對、使用 substitution matrix 與 affine gap，因此其 GCUPS 不能作為本研究單一 DNA pair、linear gap 的直接基準。OpenMP work-sharing、barrier 與 wait policy 的語意依官方規格 \cite{openmp2024}。
+
+\section{Member Contributions}
+\textbf{劉豐萱}
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\topsep}{1pt}\setlength{\partopsep}{0pt}
+\item Sequential baseline, correctness tests, and the score-validation gate
+\item Strengthened the baseline: identified scoring aliasing and branch misprediction; the fixes made the sequential sweep 1.6$\times$ faster
+\item No-vectorization control experiment that separates the contributions of SIMD and memory locality
+\item Row-pipeline tiled kernel (per-row atomic counters with release/acquire synchronization)
+\end{itemize}
+\textbf{吳尚璇}
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\topsep}{1pt}\setlength{\partopsep}{0pt}
+\item Cell-level wavefront, thread-scaling experiments, and the SMT diagnosis study
+\item Hardware-counter measurement and analysis with perf (cycles, L1/L2/L3 load misses)
+\item Large-problem experiments ($16384^2$ to $65536^2$)
+\item Inter-sequence ceiling experiment (640 independent sequence pairs)
+\end{itemize}
+\textbf{江怜儀}
+\begin{itemize}\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}\setlength{\topsep}{1pt}\setlength{\partopsep}{0pt}
+\item Tiled wavefront, tile-size and matrix-shape studies, and the load-balance analysis
+\item Linear-space cell wavefront and the two-row sequential version
+\item OpenMP task-depend tiled kernel
+\item Synchronization stress tests and negative controls (removing \texttt{depend} or the wait loop makes the tests fail)
+\end{itemize}
+\textbf{All members:} report and presentation writing.
+
+\section{Conclusions and Future Work}
+Wavefront 平行化的效能主要不是由工作分配決定：原版 cell-level 的 $U_p$ 接近 100\%，卻因每個 cell 都 cache miss 而在 \LargestProblem{} 從未贏過 sequential，hardware counters 證實了這一點。只保留三條連續 anti-diagonals 的線性空間版本同時修正存取順序並開啟 SIMD，用 1 thread 就達到 \LinSqOneSpeedup$\times$；但向量化後每條 diagonal 的工作太少，threads 只有在 diagonal 夠長時才有用，$65536^2$ 時達到 \LinBigBestSpeedup$\times$。對 tiled 版本，以 point-to-point 的 row pipeline 取代全域 barrier，把 speedup 從 \BarrierBestSpeedup$\times$ 提升到 \PipeBestSpeedup$\times$，主要來自 row 順序帶來的 locality（1 thread 即快約兩倍），其餘來自相鄰 rows 的重疊執行，其擴展已接近無相依時的上限；OpenMP task \texttt{depend} 則要等每個 task 夠大才划算。獨立序列對的 \BatchScalarBestGain$\times$ 給出這台 CPU 的 thread 擴展上限。此外，強化 baseline 讓前一版報告高估約 1.6 倍的 speedup 回到合理值；而 fine-grained barrier 程式只有在機器閒置時，才能安全使用所有 logical CPUs。
+
+未來工作包括：把 anti-diagonal 向量化放進 pipeline 的 tile 內部，結合 pipeline 的少量同步與 SIMD；以 per-thread counters 驗證 shape study 的 locality 推測；以及移植到 CUDA 並加入 affine gap 與 traceback。
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{report/references}
+
+\end{document}

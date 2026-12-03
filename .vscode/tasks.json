@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build C++",
+      "type": "shell",
+      "command": "make -j",
+      "group": {"kind": "build", "isDefault": true},
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Test correctness",
+      "type": "shell",
+      "command": "make test",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build final report",
+      "type": "shell",
+      "command": "make report",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build presentation",
+      "type": "shell",
+      "command": "make slides",
+      "problemMatcher": []
+    }
+  ]
+}

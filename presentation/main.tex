@@ -1,0 +1,347 @@
+% !TeX program = xelatex
+% Ten-minute presentation: compile from project root with `make slides`.
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Sans CJK TC}
+\setCJKsansfont{Noto Sans CJK TC}
+\setCJKmonofont{Noto Sans Mono CJK TC}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\usetheme{Madrid}
+\usecolortheme{dolphin}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+
+\IfFileExists{report/generated/metrics.tex}{\input{report/generated/metrics.tex}}{}
+\newcommand{\GenTable}[1]{\IfFileExists{report/generated/#1}{\input{report/generated/#1}}{No generated data.}}
+\newcommand{\GenFigure}[2]{\IfFileExists{results/figures/#2}{\includegraphics[width=#1]{results/figures/#2}}{Run \texttt{make benchmark-full}.}}
+
+\title{Smith--Waterman Wavefront Parallelization}
+\subtitle{Cell-Level vs. Tiled OpenMP Scheduling}
+\author{劉豐萱 \and 吳尚璇 \and 江怜儀}
+\institute{National Yang Ming Chiao Tung University\\Parallel Programming, Fall 2026}
+\date{}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Motivation}
+  \begin{itemize}
+    \item Smith--Waterman gives the optimal local alignment score of two sequences.
+    \item Work grows with $m \times n$: two 8k-base DNA sequences = 67M cell updates.
+    \item Fast tools parallelize \emph{many pairs} (SIMD lanes, GPU database search).
+    \item With \emph{one long pair}, parallelism must come from inside one DP matrix,
+          where every cell depends on its neighbours.
+  \end{itemize}
+  \vspace{3mm}
+  \begin{block}{Question}
+    How much speedup can dependency-aware wavefront scheduling get on a 10-core CPU, and what limits it?
+  \end{block}
+\end{frame}
+
+\begin{frame}{Problem Statement}
+  \begin{columns}[T]
+    \column{.5\textwidth}
+    \[
+    H_{i,j}=\max\!\begin{cases}
+      0,\\
+      H_{i-1,j-1}+s(x_i,y_j),\\
+      H_{i-1,j}-d,\\
+      H_{i,j-1}-d
+    \end{cases}
+    \]
+    \centering\small match $+2$, mismatch $-1$, gap $d=2$; output $\max H$
+    \column{.5\textwidth}
+    \begin{itemize}
+      \item Cell $(i,j)$ needs left, up, upper-left.
+      \item A parallel row loop is a data race.
+      \item Cells with the same $i+j$ are independent.
+    \end{itemize}
+  \end{columns}
+  \vspace{3mm}
+  \small
+  \textbf{RQ1} speedup vs.\ length and threads \quad
+  \textbf{RQ2} tile size trade-off \quad
+  \textbf{RQ3} square vs.\ narrow matrices\\[1mm]
+  Scope: one DNA pair, score only, linear gap, C++17 + OpenMP, no parallel alignment library.
+\end{frame}
+
+\begin{frame}{Changes Since Proposal}
+  \begin{itemize}
+    \item Three kernels, recurrence, and metrics: \textbf{unchanged}.
+    \item Tile sizes extended from 16--128 to \textbf{16--512}: 128 was still the fastest, so the
+          ``tile too large'' side was never observed.
+    \item Thread set adds \textbf{19}: separates ``using SMT'' from ``every CPU is busy''.
+    \item Added a \textbf{load-balance bound $U_p$} computed from OpenMP's static schedule.
+    \item Added \textbf{perf hardware counters} and a \textbf{linear-space cell wavefront} (3 contiguous diagonals).
+    \item Added \textbf{point-to-point tiled sync} (task depend, row pipeline) and an \textbf{independent-pairs ceiling}.
+    \item \textbf{Stronger baseline}: fixed scoring aliasing + a mispredicted branch; old speedups were $\sim$1.6$\times$ too high.
+    \item Added an SMT/wait-policy diagnosis study.
+    \item CUDA, SIMD, affine gap, traceback: still future work.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Implementations}
+  \begin{columns}[T]
+    \column{.24\textwidth}
+      \begin{block}{Sequential}
+      Row-major sweep (full matrix or 2 rows). Oracle and baseline.
+      \end{block}
+    \column{.25\textwidth}
+      \begin{block}{Cell wavefront}
+      All cells with $i+j=k$ in parallel; full row-major matrix.
+      \end{block}
+    \column{.25\textwidth}
+      \begin{block}{Tiled wavefront}
+      $B\times B$ tiles; sync by barrier per tile diagonal, task \texttt{depend}, or row pipeline.
+      \end{block}
+    \column{.25\textwidth}
+      \begin{block}{Cell, linear space}
+      Same schedule, but only 3 diagonals stored contiguously.
+      \end{block}
+  \end{columns}
+  \vspace{6mm}
+  \centering
+  Same sequences $\rightarrow$ same scoring $\rightarrow$ same \texttt{int} matrix $\rightarrow$ score gate
+  (every parallel score must equal sequential, or the data are rejected)
+\end{frame}
+
+\begin{frame}{How Parallelization Is Done}
+  \begin{columns}[T]
+    \column{.5\textwidth}
+      \textbf{Cell-level}
+      \begin{itemize}
+        \item One long-lived \texttt{omp parallel} region
+        \item \texttt{omp for schedule(static)} per diagonal
+        \item Implicit barrier = dependency fence
+        \item \texttt{reduction(max)}: no shared update per cell
+        \item Hidden cost: neighbours on a diagonal are one row apart
+              $\Rightarrow$ one cache line per cell
+      \end{itemize}
+    \column{.5\textwidth}
+      \textbf{Tiled}
+      \begin{itemize}
+        \item Tile waits for top, left, upper-left tiles
+        \item Same tile diagonal runs in parallel
+        \item No sync inside a tile; contiguous rows again
+        \item Real-size edge tiles, no padding
+        \item Cost: at most $\min(\lceil m/B\rceil,\lceil n/B\rceil)$ tasks per stage
+      \end{itemize}
+  \end{columns}
+  \vspace{3mm}
+  \[
+    U_p=\frac{mn}{p\sum_k c_k}\quad(c_k=\text{cells of the busiest thread in stage }k),\qquad S_p\le p\,U_p
+  \]
+\end{frame}
+
+\begin{frame}{Experimental Setup}
+  \begin{itemize}
+    \item Intel Core i9-10900X: 10 cores / 20 threads, 1 MiB L2 per core, 19.3 MiB L3, 62 GiB RAM
+    \item g++ 9.4, \texttt{-O3 -march=native -fopenmp};
+          \texttt{OMP\_PLACES=\OmpPlaces}, \texttt{OMP\_PROC\_BIND=\OmpProcBind}
+    \item Lengths 256--8192; threads 1, 2, 4, 8, 10, 16, 19, 20; tiles 16--512; 3 equal-cell shapes
+    \item 1 warm-up + 5 timed runs per setting; median and MAD; \ConfigCount{} settings
+    \item Final run on an idle machine (always-on remote-desktop service stopped)
+    \item Linear-space kernel also at 16384--65536 (full matrix would need 1--16 GiB)
+    \item \texttt{perf stat}: cycles, instructions, L1/L2/L3 load misses per cell; a \texttt{-fno-tree-vectorize} build isolates SIMD
+    \item Metrics: speedup, efficiency, GCUPS, load-balance bound $U_p$
+  \end{itemize}
+  \[
+    S_p=T_{seq}/T_p,\quad E_p=S_p/p,\quad \mathrm{GCUPS}=mn/(10^9T_p)
+  \]
+\end{frame}
+
+\begin{frame}{RQ1: Scaling}
+  \begin{columns}[T]
+    \column{.64\textwidth}
+      \centering
+      \GenFigure{\linewidth}{speedup_scaling.pdf}
+    \column{.36\textwidth}
+      \small
+      \begin{block}{\LargestProblem}
+        Tiled: \BestSpeedup$\times$ at \BestThreads{} threads\\
+        Cell: at most \BestCellSpeedup$\times$
+      \end{block}
+      \begin{itemize}
+        \item Cell $U_{10}$ = \CellTenBound: scheduling is \emph{not} the problem.
+        \item Cell on 1 thread: \CellOneSpeedup$\times$ of sequential. Why? Next slide.
+        \item Tiled restores locality and cuts barriers (barrier version; point-to-point later).
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Diagnosis: Hardware Counters (\LargestProblem, per cell)}
+  \begin{columns}[T]
+    \column{.56\textwidth}
+      \scriptsize
+      \setlength{\tabcolsep}{3pt}
+      \GenTable{perf_table.tex}
+    \column{.44\textwidth}
+      \small
+      \begin{itemize}
+        \item Cell wavefront: \PerfCellLOne{} L1 and \PerfCellLTwo{} L2 misses \emph{per cell}; \PerfCellCycles{} cycles vs.\ \PerfSeqCycles{} for sequential.
+        \item Only $\sim$25\% more instructions, 11$\times$ more cycles $\Rightarrow$ the gap is waiting for memory.
+        \item Tiled: 30$\times$ fewer misses; its 1-thread lag is in-core, not cache.
+        \item Linear space: no misses, \PerfLinCycles{} cycles and $\sim$2 instructions per cell (AVX2, 8 cells per instruction).
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Linear-Space Wavefront: SIMD vs.\ Threads}
+  \begin{columns}[T]
+    \column{.55\textwidth}
+      \centering
+      \GenFigure{\linewidth}{linear_scaling.pdf}
+    \column{.45\textwidth}
+      \small
+      \begin{itemize}
+        \item 3 diagonals, contiguous, 96 KiB $\Rightarrow$ fits in L2, compiler vectorizes the diagonal loop.
+        \item \LargestProblem: \LinSqOneSpeedup$\times$ on \textbf{1 thread}; threads add only \LinSqThreadGain$\times$ (1 diagonal $\approx$ 1\,\textmu s $\approx$ 1 barrier).
+        \item $65536^2$: \LinBigBestThreads{} threads, \LinBigBestGCUPS{} GCUPS, \textbf{\LinBigBestSpeedup$\times$} sequential.
+        \item No-SIMD build: 1 thread only matches sequential, but scales better (\NovecBigThreadGain$\times$ vs.\ \LinBigThreadGain$\times$ with 10 threads).
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Removing the Barrier: Point-to-Point Sync}
+  \begin{columns}[T]
+    \column{.6\textwidth}
+      \centering
+      \GenFigure{\linewidth}{sync_scaling.pdf}
+      \vspace{1mm}
+
+      \scriptsize
+      \textbf{Pipeline:} tile rows round-robin; per-row atomic counter (release store / acquire load); wait only for the tile above.
+    \column{.4\textwidth}
+      \small
+      \begin{itemize}
+        \item Pipeline: \BarrierBestSpeedup$\times$ $\rightarrow$ \textbf{\PipeBestSpeedup$\times$}.
+        \item 1 thread already 2$\times$ faster: row order keeps the left tile in cache (L2 miss \PerfTiledLTwo{} $\rightarrow$ \PerfPipeLTwo{} per cell).
+        \item 10 threads vs.\ own 1 thread: \PipeSelfGain$\times$ (barrier: \BarrierSelfGain$\times$).
+        \item Task depend: 65536 tiny tasks cost more than the barrier; good only with $B\ge 64$.
+        \item Checked: removing \texttt{depend} or the wait makes the tests fail.
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Ceiling: Independent Pairs (\BatchPairs{} $\times$ $\BatchLength^2$)}
+  \begin{columns}[T]
+    \column{.5\textwidth}
+      \scriptsize
+      \setlength{\tabcolsep}{3pt}
+      \GenTable{batch_table.tex}
+    \column{.5\textwidth}
+      \small
+      \begin{itemize}
+        \item No dependencies, $U_p\approx100\%$: scalar \BatchScalarTenGain$\times$ at 10 threads, \BatchScalarBestGain$\times$ with SMT.
+        \item SIMD: \BatchSimdBestGCUPS{} GCUPS; SMT adds little.
+        \item Pipeline's self-scaling (\PipeSelfGain$\times$) is close to this ceiling: sync is almost free.
+        \item Linear-space wavefront (\LinBigThreadGain$\times$) is still sync-bound.
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{RQ2: Tile Size}
+  \begin{columns}[T]
+    \column{.56\textwidth}
+      \centering
+      \GenFigure{\linewidth}{tile_sensitivity.pdf}
+    \column{.44\textwidth}
+      \tiny
+      \setlength{\tabcolsep}{2.5pt}
+      \GenTable{tile_table.tex}
+      \vspace{2mm}
+
+      \small
+      Small $B$: many barriers, short rows.\\
+      Large $B$: fewer tiles than threads ($U_{10}$ drops).\\
+      Best at \TileThreads{} threads: $B=\BestTile$ (\BestTileSpeedup$\times$).
+  \end{columns}
+\end{frame}
+
+\begin{frame}{RQ3: Matrix Shape}
+  \begin{columns}[T]
+    \column{.56\textwidth}
+      \centering
+      \GenFigure{\linewidth}{shape_sensitivity.pdf}
+    \column{.44\textwidth}
+      \tiny
+      \setlength{\tabcolsep}{2pt}
+      \GenTable{shape_table.tex}
+      \vspace{2mm}
+
+      \small
+      Same work, different behaviour.\\
+      Cell: narrow = 2$\times$ more barriers $\Rightarrow$ slowest.\\
+      Tiled: $U_{10}$ falls (32 tile rows), yet narrow is \emph{fastest}.
+      Hypothesis: each thread keeps the same tile rows, so its left neighbour is still in cache.
+      $U_p$ models balance, not locality.
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Challenge: The 20-Thread Collapse}
+  \begin{columns}[T]
+    \column{.58\textwidth}
+      \scriptsize
+      \setlength{\tabcolsep}{2.5pt}
+      \GenTable{smt_table.tex}
+      \vspace{2mm}
+
+      \small
+      Cell $4096^2$ at 20 threads: \BusyCellTwentyMs{} ms (busy) vs.\ \IdleCellTwentyMs{} ms (idle)
+    \column{.42\textwidth}
+      \small
+      \begin{itemize}
+        \item First guess: SMT / shared core place. \textbf{Wrong}: 16 and 19 threads also use SMT and were fine.
+        \item Cause: a remote-desktop service kept one CPU busy; with 20 workers on 20 CPUs, one worker time-shares and every barrier waits for it.
+        \item Proof: stop the service, rerun everything $\Rightarrow$ 20 threads normal.
+        \item PASSIVE hides it but makes every barrier slow; ACTIVE makes it worse.
+        \item Lesson: barrier-heavy code needs an idle machine, or one spare CPU.
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Related Work and Difference}
+  \begin{itemize}
+    \item Smith--Waterman (1981): the recurrence used by all kernels.
+    \item Farrar (2007): striped SIMD inside one core; complementary, could run inside our tiles.
+    \item Xia et al.\ (2022): survey; tiled anti-diagonal is a standard intra-sequence design. We measure it under control and add a schedule-based bound.
+    \item CUDASW++4.0 (2024): GPU, many protein pairs, affine gap; its GCUPS is not a baseline for one DNA pair.
+  \end{itemize}
+  \begin{block}{Claim boundary}
+    No new alignment algorithm: a controlled study of synchronization, tiling, shape, and CPU occupancy.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Contributions and Conclusion}
+  \begin{columns}[T]
+    \column{.44\textwidth}
+      \textbf{Member contributions}
+      \begin{itemize}
+        \item 劉豐萱: baseline, tests, score gate
+        \item 吳尚璇: cell wavefront, thread scaling, SMT study
+        \item 江怜儀: tiled wavefront, tile/shape study, $U_p$
+        \item All: design, review, analysis, report
+      \end{itemize}
+    \column{.56\textwidth}
+      \textbf{Takeaways}
+      \begin{itemize}
+        \item Perfect load balance $\ne$ speedup: perf shows cell-level loses to memory order.
+        \item Fix the layout $\Rightarrow$ SIMD; then barriers dominate until diagonals are long (\LinBigBestSpeedup$\times$ at $65536^2$).
+        \item Tiles: point-to-point pipeline \PipeBestSpeedup$\times$ vs.\ barrier \BestSpeedup$\times$, close to the no-dependency ceiling.
+        \item Tile size balances barriers against tasks per stage; $U_p$ predicts the large-$B$ cliff.
+        \item Barrier-heavy code collapses if every CPU is occupied; 20 threads are safe only on an idle machine.
+      \end{itemize}
+  \end{columns}
+  \vfill
+  \centering\Large Questions?
+\end{frame}
+
+\end{document}

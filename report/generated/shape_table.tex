@@ -1,0 +1,15 @@
+\begin{tabular}{llrrrrr}
+\toprule
+Shape & Kernel & Stages & Max width & $U_{10}$ & Median (ms) & $S_{10}$ \\
+\midrule
+4096$\times$4096 & Cell & 8191 & 4096 & 100\% & 17.5 & 1.52 \\
+4096$\times$4096 & Tiled & 255 & 128 & 93\% & 7.42 & 3.58 \\
+4096$\times$4096 & Cell-lin & 8191 & 4096 & 100\% & 10.0 & 2.65 \\
+2048$\times$8192 & Cell & 10239 & 2048 & 100\% & 16.9 & 1.57 \\
+2048$\times$8192 & Tiled & 319 & 64 & 90\% & 6.66 & 4.00 \\
+2048$\times$8192 & Cell-lin & 10239 & 2048 & 100\% & 12.8 & 2.08 \\
+1024$\times$16384 & Cell & 17407 & 1024 & 99\% & 24.2 & 1.10 \\
+1024$\times$16384 & Tiled & 543 & 32 & 80\% & 6.57 & 4.04 \\
+1024$\times$16384 & Cell-lin & 17407 & 1024 & 99\% & 21.5 & 1.24 \\
+\bottomrule
+\end{tabular}

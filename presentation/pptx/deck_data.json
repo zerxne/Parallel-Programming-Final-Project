@@ -1,0 +1,574 @@
+{
+ "macros": {
+  "IdleCellNineteenMs": "16.3",
+  "IdleCellTwentyMs": "16.8",
+  "IdleTiledNineteenMs": "36.8",
+  "IdleTiledTwentyMs": "38.6",
+  "BusyCellNineteenMs": "18.2",
+  "BusyCellTwentyMs": "30,746",
+  "BusyTiledNineteenMs": "39.8",
+  "BusyTiledTwentyMs": "1,958",
+  "BatchPairs": "640",
+  "BatchLength": "1024",
+  "BatchScalarOneGCUPS": "0.65",
+  "BatchScalarTenGain": "9.7",
+  "BatchScalarBestGain": "11.8",
+  "BatchScalarBestThreads": "20",
+  "BatchScalarBestGCUPS": "7.6",
+  "BatchSimdOneGCUPS": "3.75",
+  "BatchSimdTenGain": "9.5",
+  "BatchSimdBestGain": "10.1",
+  "BatchSimdBestThreads": "20",
+  "BatchSimdBestGCUPS": "37.9",
+  "BarrierOneSpeedup": "0.36",
+  "BarrierTenSpeedup": "2.69",
+  "BarrierTenMs": "39.7",
+  "BarrierBestSpeedup": "2.91",
+  "BarrierBestThreads": "19",
+  "BarrierBestGCUPS": "1.82",
+  "BarrierSelfGain": "7.5",
+  "BarrierTileSixteenSpeedup": "3.11",
+  "BarrierTileThirtyTwoSpeedup": "3.67",
+  "BarrierTileOneTwoEightSpeedup": "4.68",
+  "TasksOneSpeedup": "0.32",
+  "TasksTenSpeedup": "1.61",
+  "TasksTenMs": "66.5",
+  "TasksBestSpeedup": "1.63",
+  "TasksBestThreads": "8",
+  "TasksBestGCUPS": "1.02",
+  "TasksSelfGain": "5.1",
+  "TasksTileSixteenSpeedup": "0.36",
+  "TasksTileThirtyTwoSpeedup": "1.60",
+  "TasksTileOneTwoEightSpeedup": "4.81",
+  "PipeOneSpeedup": "0.70",
+  "PipeTenSpeedup": "6.44",
+  "PipeTenMs": "16.6",
+  "PipeBestSpeedup": "6.75",
+  "PipeBestThreads": "20",
+  "PipeBestGCUPS": "4.23",
+  "PipeSelfGain": "9.2",
+  "PipeTileSixteenSpeedup": "4.83",
+  "PipeTileThirtyTwoSpeedup": "4.74",
+  "PipeTileOneTwoEightSpeedup": "5.49",
+  "PerfPipeCycles": "10.0",
+  "PerfPipeLOne": "0.033",
+  "PerfPipeLTwo": "<0.001",
+  "BenchmarkProfile": "full",
+  "OmpPlaces": "cores",
+  "OmpProcBind": "close",
+  "RawRows": "2350",
+  "ConfigCount": "470",
+  "LargestProblem": "8192×8192",
+  "TileThreads": "10",
+  "BestMethod": "Tiled wavefront",
+  "BestThreads": "19",
+  "BestSpeedup": "2.91",
+  "BestGCUPS": "1.82",
+  "BestCellSpeedup": "0.75",
+  "BestCellThreads": "16",
+  "SeqLinLargestMs": "103",
+  "PerfSeqCycles": "7.0",
+  "PerfSeqLOne": "<0.001",
+  "PerfSeqLTwo": "<0.001",
+  "PerfSeqLThree": "<0.001",
+  "PerfCellCycles": "76.5",
+  "PerfCellLOne": "1.03",
+  "PerfCellLTwo": "1.02",
+  "PerfCellLThree": "0.57",
+  "PerfLinCycles": "1.1",
+  "PerfLinLOne": "0.021",
+  "PerfLinLTwo": "<0.001",
+  "PerfLinLThree": "<0.001",
+  "PerfTiledCycles": "19.7",
+  "PerfTiledLOne": "0.033",
+  "PerfTiledLTwo": "0.032",
+  "PerfTiledLThree": "0.020",
+  "LinSqOneGCUPS": "4.04",
+  "LinSqBestGCUPS": "5.8",
+  "LinSqBestThreads": "4",
+  "LinSqBestSpeedup": "9.18",
+  "LinSqOneSpeedup": "6.43",
+  "LinSqThreadGain": "1.4",
+  "LinSqSeqGCUPS": "0.65",
+  "LinBigOneGCUPS": "4.54",
+  "LinBigBestGCUPS": "17.8",
+  "LinBigBestThreads": "8",
+  "LinBigBestSpeedup": "27.67",
+  "LinBigOneSpeedup": "7.05",
+  "LinBigThreadGain": "3.9",
+  "LinBigSeqGCUPS": "0.64",
+  "NovecSqOneRatio": "6.8",
+  "NovecSqOneGCUPS": "0.59",
+  "NovecSqTenRatio": "1.4",
+  "NovecSqTenGCUPS": "2.40",
+  "NovecSqThreadGain": "4.0",
+  "NovecBigOneRatio": "7.5",
+  "NovecBigOneGCUPS": "0.61",
+  "NovecBigTenRatio": "3.5",
+  "NovecBigTenGCUPS": "5.00",
+  "NovecBigThreadGain": "8.2",
+  "SeqLargestMs": "107",
+  "SeqLargestGCUPS": "0.63",
+  "CellOneGCUPSTwoFiveSix": "0.095",
+  "CellOneGCUPSFiveOneTwo": "0.192",
+  "CellOneGCUPSOneZeroTwoFour": "0.193",
+  "CellOneGCUPSTwoZeroFourEight": "0.183",
+  "CellOneGCUPSFourZeroNineSix": "0.092",
+  "CellOneGCUPSEightOneNineTwo": "0.056",
+  "CellOneMs": "1,190",
+  "CellOneSpeedup": "0.090",
+  "CellOneBound": "100%",
+  "CellTenMs": "277",
+  "CellTenSpeedup": "0.39",
+  "CellTenBound": "100%",
+  "CellSixteenMs": "142",
+  "CellSixteenSpeedup": "0.75",
+  "CellSixteenBound": "100%",
+  "CellNineteenMs": "265",
+  "CellNineteenSpeedup": "0.40",
+  "CellNineteenBound": "100%",
+  "CellTwentyMs": "256",
+  "CellTwentySpeedup": "0.42",
+  "CellTwentyBound": "100%",
+  "TiledOneMs": "300",
+  "TiledOneSpeedup": "0.36",
+  "TiledOneBound": "100%",
+  "TiledTenMs": "39.7",
+  "TiledTenSpeedup": "2.69",
+  "TiledTenBound": "97%",
+  "TiledSixteenMs": "37.5",
+  "TiledSixteenSpeedup": "2.85",
+  "TiledSixteenBound": "94%",
+  "TiledNineteenMs": "36.8",
+  "TiledNineteenSpeedup": "2.91",
+  "TiledNineteenBound": "93%",
+  "TiledTwentyMs": "38.6",
+  "TiledTwentySpeedup": "2.77",
+  "TiledTwentyBound": "93%",
+  "LinOneMs": "16.6",
+  "LinOneSpeedup": "6.43",
+  "LinOneBound": "100%",
+  "LinTenMs": "20.2",
+  "LinTenSpeedup": "5.29",
+  "LinTenBound": "100%",
+  "LinSixteenMs": "18.6",
+  "LinSixteenSpeedup": "5.73",
+  "LinSixteenBound": "100%",
+  "LinNineteenMs": "20.7",
+  "LinNineteenSpeedup": "5.17",
+  "LinNineteenBound": "100%",
+  "LinTwentyMs": "17.0",
+  "LinTwentySpeedup": "6.29",
+  "LinTwentyBound": "100%",
+  "BestTile": "128",
+  "BestTileSpeedup": "4.68",
+  "TileSmallSpeedup": "3.11",
+  "TileBigSpeedup": "3.06"
+ },
+ "largest": 8192,
+ "threads": [
+  1,
+  2,
+  4,
+  8,
+  10,
+  16,
+  19,
+  20
+ ],
+ "scaling": {
+  "cell": {
+   "1": 0.09,
+   "2": 0.152,
+   "4": 0.221,
+   "8": 0.335,
+   "10": 0.387,
+   "16": 0.754,
+   "19": 0.403,
+   "20": 0.417
+  },
+  "tiled": {
+   "1": 0.357,
+   "2": 0.674,
+   "4": 1.381,
+   "8": 2.448,
+   "10": 2.691,
+   "16": 2.849,
+   "19": 2.908,
+   "20": 2.77
+  },
+  "tasks": {
+   "1": 0.318,
+   "2": 0.555,
+   "4": 1.039,
+   "8": 1.631,
+   "10": 1.608,
+   "16": 1.588,
+   "19": 1.587,
+   "20": 1.44
+  },
+  "pipeline": {
+   "1": 0.7,
+   "2": 1.379,
+   "4": 2.7,
+   "8": 5.306,
+   "10": 6.44,
+   "16": 5.663,
+   "19": 6.627,
+   "20": 6.745
+  },
+  "linear": {
+   "1": 6.433,
+   "2": 8.411,
+   "4": 9.185,
+   "8": 6.422,
+   "10": 5.291,
+   "16": 5.735,
+   "19": 5.173,
+   "20": 6.29
+  }
+ },
+ "scorecard": [
+  {
+   "name": "Cell wavefront",
+   "speedup10": 0.39,
+   "efficiency10": 4.0,
+   "bound10": 100.0,
+   "gcups10": 0.24,
+   "best": 0.75,
+   "best_threads": 16
+  },
+  {
+   "name": "Tiled, barrier (B=32)",
+   "speedup10": 2.69,
+   "efficiency10": 27.0,
+   "bound10": 97.0,
+   "gcups10": 1.69,
+   "best": 2.91,
+   "best_threads": 19
+  },
+  {
+   "name": "Tiled, task depend (B=32)",
+   "speedup10": 1.61,
+   "efficiency10": 16.0,
+   "bound10": null,
+   "gcups10": 1.01,
+   "best": 1.63,
+   "best_threads": 8
+  },
+  {
+   "name": "Tiled, row pipeline (B=32)",
+   "speedup10": 6.44,
+   "efficiency10": 64.0,
+   "bound10": null,
+   "gcups10": 4.04,
+   "best": 6.75,
+   "best_threads": 20
+  },
+  {
+   "name": "Linear-space cell",
+   "speedup10": 5.29,
+   "efficiency10": 53.0,
+   "bound10": 100.0,
+   "gcups10": 3.32,
+   "best": 9.18,
+   "best_threads": 4
+  }
+ ],
+ "linear_gcups": {
+  "8192": {
+   "1": 4.037,
+   "2": 5.278,
+   "4": 5.764,
+   "8": 4.03,
+   "10": 3.32,
+   "16": 3.599,
+   "19": 3.246,
+   "20": 3.947
+  },
+  "16384": {
+   "1": 4.392,
+   "2": 6.689,
+   "4": 8.377,
+   "8": 7.09,
+   "10": 6.203,
+   "16": 4.993,
+   "19": 4.732,
+   "20": 5.149
+  },
+  "32768": {
+   "1": 4.639,
+   "2": 7.851,
+   "4": 11.295,
+   "8": 11.662,
+   "10": 10.791,
+   "16": 9.02,
+   "19": 8.48,
+   "20": 9.271
+  },
+  "65536": {
+   "1": 4.536,
+   "2": 8.619,
+   "4": 13.924,
+   "8": 17.803,
+   "10": 17.448,
+   "16": 14.42,
+   "19": 13.785,
+   "20": 15.153
+  }
+ },
+ "sequential_gcups": 0.63,
+ "tile_sizes": [
+  16,
+  32,
+  64,
+  128,
+  256,
+  512
+ ],
+ "tile": {
+  "1": {
+   "16": 0.35,
+   "32": 0.46,
+   "64": 0.53,
+   "128": 0.63,
+   "256": 0.71,
+   "512": 0.76
+  },
+  "4": {
+   "16": 1.56,
+   "32": 1.9,
+   "64": 2.07,
+   "128": 2.29,
+   "256": 2.32,
+   "512": 2.13
+  },
+  "10": {
+   "16": 3.11,
+   "32": 3.67,
+   "64": 4.27,
+   "128": 4.68,
+   "256": 4.18,
+   "512": 3.06
+  },
+  "19": {
+   "16": 3.13,
+   "32": 3.62,
+   "64": 4.2,
+   "128": 4.76,
+   "256": 3.81,
+   "512": 2.4
+  }
+ },
+ "tile_bound10": {
+  "16": 0.97,
+  "32": 0.93,
+  "64": 0.87,
+  "128": 0.78,
+  "256": 0.61,
+  "512": 0.43
+ },
+ "sync_tile10": {
+  "tiled": {
+   "16": 3.11,
+   "32": 3.67,
+   "64": 4.27,
+   "128": 4.68,
+   "256": 4.18,
+   "512": 3.06
+  },
+  "tasks": {
+   "16": 0.36,
+   "32": 1.6,
+   "64": 4.76,
+   "128": 4.81,
+   "256": 4.84,
+   "512": 3.47
+  },
+  "pipeline": {
+   "16": 4.83,
+   "32": 4.74,
+   "64": 5.5,
+   "128": 5.49,
+   "256": 4.72,
+   "512": 2.59
+  }
+ },
+ "shape": {
+  "4096x4096": {
+   "cell": 1.52,
+   "tiled": 3.58,
+   "linear": 2.65
+  },
+  "2048x8192": {
+   "cell": 1.57,
+   "tiled": 4.0,
+   "linear": 2.08
+  },
+  "1024x16384": {
+   "cell": 1.1,
+   "tiled": 4.04,
+   "linear": 1.24
+  }
+ },
+ "self_gain": {
+  "batch_scalar": {
+   "1": 1.0,
+   "2": 1.98,
+   "4": 3.91,
+   "8": 7.77,
+   "10": 9.7,
+   "16": 10.95,
+   "19": 11.62,
+   "20": 11.81
+  },
+  "batch_simd": {
+   "1": 1.0,
+   "2": 1.95,
+   "4": 3.85,
+   "8": 7.7,
+   "10": 9.52,
+   "16": 9.79,
+   "19": 9.93,
+   "20": 10.09
+  },
+  "pipeline": {
+   "1": 1.0,
+   "2": 1.97,
+   "4": 3.86,
+   "8": 7.58,
+   "10": 9.2,
+   "16": 8.09,
+   "19": 9.47,
+   "20": 9.64
+  },
+  "linear65536": {
+   "1": 1.0,
+   "2": 1.9,
+   "4": 3.07,
+   "8": 3.93,
+   "10": 3.85,
+   "16": 3.18,
+   "19": 3.04,
+   "20": 3.34
+  }
+ },
+ "perf": [
+  {
+   "algorithm": "sequential",
+   "threads": 1,
+   "cycles": 7.0,
+   "instructions": 20.0,
+   "l1": 0.000556415319442749,
+   "l2": 5.911886692047119e-05,
+   "l3": 1.5020370483398437e-06
+  },
+  {
+   "algorithm": "sequential_linear",
+   "threads": 1,
+   "cycles": 6.8,
+   "instructions": 20.0,
+   "l1": 0.0011571258306503295,
+   "l2": 5.841255187988281e-06,
+   "l3": 0.0
+  },
+  {
+   "algorithm": "cell_wavefront",
+   "threads": 1,
+   "cycles": 76.5,
+   "instructions": 25.3,
+   "l1": 1.0333800077438355,
+   "l2": 1.024953356385231,
+   "l3": 0.5658074289560318
+  },
+  {
+   "algorithm": "cell_linear",
+   "threads": 1,
+   "cycles": 1.1,
+   "instructions": 2.1,
+   "l1": 0.02079097628593445,
+   "l2": 3.3676624298095705e-07,
+   "l3": 0.0
+  },
+  {
+   "algorithm": "tiled_wavefront",
+   "threads": 1,
+   "cycles": 19.7,
+   "instructions": 25.6,
+   "l1": 0.032561731338500974,
+   "l2": 0.03171981573104858,
+   "l3": 0.01959669291973114
+  },
+  {
+   "algorithm": "tiled_pipeline",
+   "threads": 1,
+   "cycles": 10.0,
+   "instructions": 24.4,
+   "l1": 0.0332902729511261,
+   "l2": 0.0001876354217529297,
+   "l3": 0.00010193288326263428
+  },
+  {
+   "algorithm": "cell_wavefront",
+   "threads": 10,
+   "cycles": 168.8,
+   "instructions": 30.3,
+   "l1": 1.0416557371616364,
+   "l2": 0.9384154736995697,
+   "l3": 0.28279579281806944
+  },
+  {
+   "algorithm": "cell_linear",
+   "threads": 10,
+   "cycles": 12.2,
+   "instructions": 3.9,
+   "l1": 0.012796026468276978,
+   "l2": 0.012439140677452087,
+   "l3": 0.0
+  },
+  {
+   "algorithm": "tiled_wavefront",
+   "threads": 10,
+   "cycles": 25.4,
+   "instructions": 26.2,
+   "l1": 0.03247109949588776,
+   "l2": 0.028172791004180908,
+   "l3": 0.012283572554588318
+  },
+  {
+   "algorithm": "tiled_pipeline",
+   "threads": 10,
+   "cycles": 10.6,
+   "instructions": 24.5,
+   "l1": 0.03365221321582794,
+   "l2": 0.0014062702655792236,
+   "l3": 0.00012015700340270997
+  }
+ ],
+ "smt": {
+  "idle": {
+   "cell": [
+    16.5,
+    16.3,
+    16.8
+   ],
+   "tiled": [
+    37.5,
+    36.8,
+    38.6
+   ]
+  },
+  "busy": {
+   "cell": [
+    17.4,
+    18.2,
+    30745.6
+   ],
+   "tiled": [
+    35.7,
+    39.8,
+    1957.9
+   ]
+  }
+ }
+}

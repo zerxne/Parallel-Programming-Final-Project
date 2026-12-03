@@ -1,0 +1,30 @@
+{
+  "files.associations": {
+    "*.hpp": "cpp"
+  },
+  "C_Cpp.default.cppStandard": "c++17",
+  "latex-workshop.latex.autoBuild.run": "never",
+  "latex-workshop.view.pdf.viewer": "tab",
+  "latex-workshop.latex.recipes": [
+    {
+      "name": "Final report via Makefile",
+      "tools": ["make-final-report"]
+    },
+    {
+      "name": "Presentation via Makefile",
+      "tools": ["make-presentation"]
+    }
+  ],
+  "latex-workshop.latex.tools": [
+    {
+      "name": "make-final-report",
+      "command": "make",
+      "args": ["-C", "%DIR%/..", "report"]
+    },
+    {
+      "name": "make-presentation",
+      "command": "make",
+      "args": ["-C", "%DIR%/..", "slides"]
+    }
+  ]
+}

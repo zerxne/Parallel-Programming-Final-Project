@@ -1,0 +1,13 @@
+\begin{tabular}{llrrrrrr}
+\toprule
+Machine & Wait & \multicolumn{3}{c}{Cell $4096^2$ (ms)} & \multicolumn{3}{c}{Tiled $8192^2$ (ms)} \\ & & 16 & 19 & 20 & 16 & 19 & 20 \\
+\midrule
+Idle & default & 16.5 & 16.3 & 16.8 & 37.5 & 36.8 & 38.6 \\
+Idle & ACTIVE & 16.7 & 16.5 & 17.0 & 38.1 & 37.1 & 38.6 \\
+Idle & PASSIVE & 261 & 292 & 304 & 40.4 & 40.3 & 40.7 \\
+\addlinespace
+Busy CPU & default & 17.4 & 18.2 & 30,746 & 35.7 & 39.8 & 1,958 \\
+Busy CPU & ACTIVE & 17.2 & 19.6 & 131,088 & 34.9 & 36.9 & 8,208 \\
+Busy CPU & PASSIVE & 174 & 205 & 214 & 38.6 & 41.7 & 47.2 \\
+\bottomrule
+\end{tabular}

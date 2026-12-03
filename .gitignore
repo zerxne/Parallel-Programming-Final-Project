@@ -1,0 +1,17 @@
+# Build outputs (regenerate with make)
+/bin/
+/build/
+/report/build/
+/presentation/build/
+__pycache__/
+*.pyc
+*.o
+
+# Packaging and local logs
+/dist/Smith_Waterman_Source.zip
+/results/*.log
+node_modules/
+
+# Editors and OS
+.DS_Store
+*.swp
