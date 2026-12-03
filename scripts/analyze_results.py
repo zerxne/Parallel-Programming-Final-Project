@@ -854,6 +854,8 @@ def write_metrics(rows, summary, largest, scaling_selected, tile_threads, tile_s
 
 def make_figures(summary, tile_threads):
     os.environ.setdefault("MPLCONFIGDIR", str(ROOT / "build" / "matplotlib"))
+    # Fixed timestamp: regenerated PDFs are byte-identical, so git stays clean.
+    os.environ.setdefault("SOURCE_DATE_EPOCH", "0")
     import matplotlib
 
     matplotlib.use("Agg")
